@@ -1,11 +1,13 @@
 import asyncio
+import concurrent.futures
+import logging
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 
-from bot.music import FFMPEG_OPTIONS, VideoTooLongError, after_playing, handle_api_playback, play_music
+from bot.music import FFMPEG_OPTIONS, VideoTooLongError, _log_future_exception, after_playing, handle_api_playback, play_music
 
 
 def _make_guild(guild_id, voice_user_ids):
@@ -386,6 +388,99 @@ class TestAfterPlaying:
         mock_failure.assert_called_once_with(1, mock_bot.redis_client, expected_status)
 
 
+    @pytest.mark.asyncio
+    async def test_member_left_voice_logs_removed_song_count(self, mock_bot, voice_client_factory, caplog):
+        """[목적] 요청자 이탈로 대기열을 삭제할 때 삭제된 곡 수가 INFO 로그에 남는지 검증
+
+        [검증]
+        1. INFO 로그에 삭제된 곡 수(2)가 포함됨
+        2. 대기열이 삭제됨
+        3. voice_client.disconnect가 호출됨
+        """
+        guild = _make_guild(1, [])
+        voice_client = voice_client_factory(is_connected=True)
+
+        with caplog.at_level(logging.INFO), \
+                patch("bot.music.guild_music_queues", {1: [{"title": "a"}, {"title": "b"}]}) as mock_queues, \
+                patch("discord.utils.get", return_value=voice_client):
+            after_playing(mock_bot, guild, 1)
+            await asyncio.sleep(0.01)
+
+        records = [r for r in caplog.records if r.levelno == logging.INFO and "삭제된 곡 수=2" in r.getMessage()]
+        assert len(records) == 1
+        assert 1 not in mock_queues
+        voice_client.disconnect.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_empty_queue_send_failure_logs_error_and_disconnects(
+        self, mock_bot, member_in_voice_channel, voice_client_factory, caplog
+    ):
+        """[목적] 빈 대기열 안내 전송이 실패해도 에러를 로깅하고 연결 종료는 진행되는지 검증
+
+        [검증]
+        1. ERROR 로그("빈 대기열 안내 전송 실패")가 남음
+        2. voice_client.disconnect가 호출됨
+        """
+        guild, _member, channel = member_in_voice_channel()
+        channel.send = AsyncMock(side_effect=Exception("send fail"))
+        voice_client = voice_client_factory(is_connected=True)
+
+        with caplog.at_level(logging.ERROR), \
+                patch("bot.music.guild_music_queues", {1: []}), \
+                patch("discord.utils.get", return_value=voice_client):
+            after_playing(mock_bot, guild, 1)
+            await asyncio.sleep(0.01)
+
+        assert any(r.levelno == logging.ERROR and "빈 대기열 안내 전송 실패" in r.getMessage() for r in caplog.records)
+        voice_client.disconnect.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "exc, expect_log",
+        [
+            (RuntimeError("boom"), True),
+            (None, False),
+        ],
+        ids=["future_with_exception", "future_without_exception"],
+    )
+    def test_log_future_exception(self, caplog, exc, expect_log):
+        """[목적] after_playing 후속 코루틴의 예외가 done 콜백으로 로깅되는지 검증
+
+        [검증]
+        1. 예외가 있는 future는 ERROR 로그("after_playing 후속 처리 실패")를 남김
+        2. 예외가 없는 future는 로그를 남기지 않음
+        """
+        future = concurrent.futures.Future()
+        if exc:
+            future.set_exception(exc)
+        else:
+            future.set_result(None)
+
+        with caplog.at_level(logging.ERROR):
+            _log_future_exception(future)
+
+        logged = any(r.levelno == logging.ERROR and "after_playing 후속 처리 실패" in r.getMessage() for r in caplog.records)
+        assert logged is expect_log
+
+    @pytest.mark.asyncio
+    async def test_next_coroutine_exception_is_logged(self, mock_bot, voice_client_factory, caplog):
+        """[목적] run_coroutine_threadsafe로 실행된 코루틴이 예외로 끝나면 콜백이 ERROR를 남기는지 검증
+
+        [검증]
+        1. next() 내부에서 처리되지 않은 예외가 발생하면 ERROR 로그("after_playing 후속 처리 실패")가 남음
+        """
+        guild = _make_guild(1, [])
+        voice_client = voice_client_factory(is_connected=True)
+        voice_client.disconnect = AsyncMock(side_effect=RuntimeError("disconnect fail"))
+
+        with caplog.at_level(logging.ERROR), \
+                patch("bot.music.guild_music_queues", {1: []}), \
+                patch("discord.utils.get", return_value=voice_client):
+            after_playing(mock_bot, guild, 1)
+            await asyncio.sleep(0.05)
+
+        assert any("after_playing 후속 처리 실패" in r.getMessage() for r in caplog.records)
+
+
 class TestPlayMusic:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -593,6 +688,67 @@ class TestPlayMusic:
         target = ctx if use_ctx else channel
         target.send.assert_called_once_with("⚠️ 음성 채널 연결에 실패했습니다.")
         mock_send_history.assert_not_called()
+
+
+    @pytest.mark.asyncio
+    async def test_no_permission_logs_warning(self, member_in_voice_channel, caplog):
+        """[목적] 봇 권한이 없을 때 WARNING 로그가 남는지 검증
+
+        [검증]
+        1. "no_permission"을 반환함
+        2. WARNING 로그("권한 없음")가 남음
+        """
+        guild, member, _channel = member_in_voice_channel(connect=False, speak=False)
+
+        with caplog.at_level(logging.WARNING):
+            result = await play_music(MagicMock(), guild, member.id, is_refresh=False)
+
+        assert result == "no_permission"
+        assert any(r.levelno == logging.WARNING and "권한 없음" in r.getMessage() for r in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_member_not_in_voice_logs_warning(self, caplog):
+        """[목적] 요청자가 음성 채널에 없을 때 WARNING 로그가 남는지 검증
+
+        [검증]
+        1. WARNING 로그("음성 채널 없음")가 남음
+        """
+        guild = _make_guild(1, [])
+
+        with caplog.at_level(logging.WARNING):
+            await play_music(MagicMock(), guild, 1, is_refresh=False)
+
+        assert any(r.levelno == logging.WARNING and "음성 채널 없음" in r.getMessage() for r in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_send_play_history_awaited_before_play(self, mock_bot, member_in_voice_channel):
+        """[목적] send_play_history가 create_task가 아닌 await로 voice_client.play 이전에 완료되는지 검증
+
+        [검증]
+        1. send_play_history가 song/member.id/bot.redis_client로 호출됨
+        2. 코루틴이 끝까지 실행(await 완료)된 뒤에 voice_client.play가 호출됨
+        """
+        guild, member, channel = member_in_voice_channel(member_id=42)
+        voice_client = MagicMock()
+        channel.connect = AsyncMock(return_value=voice_client)
+        song = {"title": "Song A", "source": "src", "video_id": "vid"}
+        events = []
+
+        async def fake_history(*args):
+            await asyncio.sleep(0)
+            events.append("history_done")
+
+        voice_client.play.side_effect = lambda *a, **k: events.append("play")
+
+        with patch("bot.music.guild_music_queues", {1: [song]}), \
+                patch("discord.utils.get", return_value=None), \
+                patch("discord.FFmpegPCMAudio", return_value=MagicMock()), \
+                patch("discord.PCMVolumeTransformer", return_value=MagicMock()), \
+                patch("bot.music.send_play_history", side_effect=fake_history) as mock_send_history:
+            await play_music(mock_bot, guild, member.id, is_refresh=False)
+
+        mock_send_history.assert_called_once_with(song, 42, mock_bot.redis_client)
+        assert events == ["history_done", "play"]
 
 
 class TestFfmpegOptions:
