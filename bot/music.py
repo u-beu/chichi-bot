@@ -103,7 +103,7 @@ def find_voice_channel(guild: discord.Guild, discord_id: int):
     return next((vc for vc in guild.voice_channels if discord_id in vc.voice_states), None)
 
 
-async def handle_api_playback(bot: commands.Bot, discord_id: int, query: str) -> Optional[str]:
+async def handle_api_playback(bot: commands.Bot, discord_id: int, query: str, video_id: Optional[str] = None) -> Optional[str]:
     """재생 처리에 실패하면 실패 status(문자열)를, 성공하면 None을 반환."""
     guild = next((g for g in bot.guilds if find_voice_channel(g, discord_id)), None)
     if not guild:
@@ -112,7 +112,11 @@ async def handle_api_playback(bot: commands.Bot, discord_id: int, query: str) ->
 
     loop= bot.loop or asyncio.get_running_loop()
     try:
-        song = await loop.run_in_executor(None, lambda: get_song_info(query, from_url=False))
+        if video_id:
+            url = f"https://www.youtube.com/watch?v={video_id}"
+            song = await loop.run_in_executor(None, lambda: get_song_info(url, from_url=True))
+        else:
+            song = await loop.run_in_executor(None, lambda: get_song_info(query, from_url=False))
     except VideoTooLongError:
         return "video_too_long"
     except Exception:

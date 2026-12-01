@@ -59,6 +59,34 @@ class TestHandleApiPlayback:
         mock_play_music.assert_called_once_with(mock_bot, target_guild, 2, is_refresh=False)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "query, video_id, expected_args, expected_kwargs",
+        [
+            ("query", "abc123", ("https://www.youtube.com/watch?v=abc123",), {"from_url": True}),
+            ("query", None, ("query",), {"from_url": False}),
+            ("", "abc123", ("https://www.youtube.com/watch?v=abc123",), {"from_url": True}),
+        ],
+        ids=["video_id_takes_priority_over_query", "no_video_id_searches_by_query", "video_id_only"],
+    )
+    async def test_get_song_info_call_depends_on_video_id(self, mock_bot, query, video_id, expected_args, expected_kwargs):
+        """[목적] video_id 유무에 따라 get_song_info 호출 방식(URL/검색)이 달라지는지 검증
+
+        [검증]
+        1. video_id가 있으면 query와 무관하게 watch URL + from_url=True로 호출됨
+        2. video_id가 없으면 query + from_url=False로 호출됨
+        """
+        mock_bot.guilds = [_make_guild(1, [2])]
+
+        with patch("bot.music.guild_music_queues", {}), \
+                patch("bot.music.get_song_info", return_value={"title": "t", "video_id": "v"}) as mock_get_song_info, \
+                patch("discord.utils.get", return_value=None), \
+                patch("bot.music.play_music", new_callable=AsyncMock, return_value=None):
+            result = await handle_api_playback(mock_bot, 2, query, video_id)
+
+        assert result is None
+        mock_get_song_info.assert_called_once_with(*expected_args, **expected_kwargs)
+
+    @pytest.mark.asyncio
     async def test_member_cache_miss_does_not_fetch_member(self, mock_bot):
         """[목적] 멤버 캐시에 없어도 voice_states의 discord_id만으로 재생이 진행되는지 검증
 

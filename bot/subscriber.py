@@ -33,11 +33,12 @@ async def _process_command(bot, payload: str):
     try:
         discord_id = int(data["discordId"])
         query = data.get("query", "")
+        video_id = data.get("videoId")
     except (KeyError, TypeError, ValueError) as e:
         logger.warning(f"에러 발생: 부적절한 입력: {e}")
         return
 
-    if status := await handle_api_playback(bot, discord_id, query):
+    if status := await handle_api_playback(bot, discord_id, query, video_id):
         await send_playback_failure(discord_id, bot.redis_client, status)
 
 

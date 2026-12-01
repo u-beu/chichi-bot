@@ -28,10 +28,17 @@ class TestProcessCommand:
     @pytest.mark.parametrize(
         "payload_dict, expected_args",
         [
-            ({"action": "playback", "discordId": "2", "query": "song"}, (2, "song")),
-            ({"action": "playback", "discordId": "2"}, (2, "")),
+            ({"action": "playback", "discordId": "2", "query": "song"}, (2, "song", None)),
+            ({"action": "playback", "discordId": "2"}, (2, "", None)),
+            ({"action": "playback", "discordId": "2", "query": "song", "videoId": "abc123"}, (2, "song", "abc123")),
+            ({"action": "playback", "discordId": "2", "videoId": "abc123"}, (2, "", "abc123")),
         ],
-        ids=["valid_payload_with_query", "valid_payload_defaults_query_to_empty_string"],
+        ids=[
+            "valid_payload_with_query",
+            "valid_payload_defaults_query_to_empty_string",
+            "payload_with_query_and_video_id",
+            "payload_with_video_id_only",
+        ],
     )
     async def test_valid_playback_action_calls_handle_api_playback(self, payload_dict, expected_args):
         """[목적] 정상적인 playback action JSON을 받으면 handle_api_playback을 호출하는지 검증
@@ -39,6 +46,7 @@ class TestProcessCommand:
         [검증]
         1. query 필드가 있으면 그 값 그대로 handle_api_playback이 호출됨
         2. query 필드가 없으면 빈 문자열로 기본값 처리되어 호출됨
+        3. videoId가 있으면 4번째 인자로 전달되고, 없으면 None으로 전달됨
         """
         bot = MagicMock()
         payload = json.dumps(payload_dict)
