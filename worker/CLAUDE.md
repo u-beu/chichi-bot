@@ -22,10 +22,8 @@
   - 결과 큐 발행(`LPUSH`) 실패 시 해당 결과는 로그만 남기고 유실됨 (알려진 한계)
   - 종료 시 `_kill_executor()`로 진행 중인 분석 프로세스를 강제 종료(이벤트 루프 블로킹·고아 프로세스 방지). 진행 중이던 요청은 processing에 남아 재기동 시 `WorkerCrashed`로 통보됨
 - **Queue Schema (Redis List):**
-  - 요청: `worker:analysis-requests` (`WORKER_QUEUE_KEY`) <- `{"videoId": str}`
-  - 결과: `spring:analysis-results` (`SPRING_ANALYSIS_QUEUE_KEY`) -> 성공 `{"videoId", "genre", "mood"}` / 실패 `{"videoId", "error"}`
-  - 실패 결과의 `error`는 예외 클래스명(예: `AudioSourceError`, `AudioDecodingError`, `TimeoutError`) 또는 `WorkerCrashed`만 전달하며 예외 메시지·스트리밍 URL은 포함하지 않음
-  - JSON 형식 오류 또는 `videoId` 누락/비문자열 요청은 경고 로그 후 폐기 (결과 미발행)
+  - 소비: `worker:analysis-requests` <- `{"videoId": str}`
+  - 발행: `spring:analysis-results` -> 성공 `{"videoId", "genre", "mood"}` / 실패 `{"videoId", "error"}`
 - **Environment Variables:**
   - `WORKER_QUEUE_KEY`: 분석 요청 큐 키 (기본값 `worker:analysis-requests`)
   - `SPRING_ANALYSIS_QUEUE_KEY`: 분석 결과 큐 키 (기본값 `spring:analysis-results`)

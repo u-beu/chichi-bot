@@ -16,16 +16,15 @@
   - 처리 중 예외는 로그 후 `LREM`(재시작마다 재처리 방지), 종료(취소)·크래시는 `LREM`하지 않아 다음 기동 때 재처리됨
   - at-least-once: `LREM` 직전 크래시 시 같은 요청이 한 번 더 처리되어 같은 곡이 중복 재생될 수 있음 (알려진 한계)
 - **Queue Schema (Redis List):**
-  - 요청: `bot:commands` (`BOT_QUEUE_KEY`) <- `{"action": "playback", "discordId", "query"}`
-  - 발행: `spring:play-history` (`SPRING_PLAY_HISTORY_QUEUE_KEY`) -> `{"title", "uploader", "image", "videoId", "discordId"}`
-  - 발행: `spring:playback-failure` (`SPRING_PLAYBACK_FAILURE_QUEUE_KEY`) -> `{"discordId", "status"}` (API 재생 요청 실패 시 발행, `status`는 아래 6종)
+  - 소비: `bot:commands` <- `{"action": "playback", "discordId", "query"}`
+  - 발행: `spring:play-history` -> `{"title", "uploader", "image", "videoId", "discordId"}`
+  - 발행: `spring:playback-failure` -> `{"discordId", "status"}` (API 재생 요청 실패 시 발행, `status`는 아래 6종)
     - `not_in_voice`: 요청 시점 또는 검색 직후 사용자가 어느 길드의 음성 채널에도 없음
     - `video_too_long`: 영상 길이가 `MAX_DURATION`(2시간) 초과
     - `search_failed`: 그 외 곡 정보 조회 실패(검색 결과 없음, yt-dlp 오류, 라이브 영상 등)
     - `no_permission`: 봇의 음성 채널 connect/speak 권한 없음
     - `connect_failed`: 음성 채널 `connect()`/`move_to()` 실패
-    - `playback_failed`: 재생 시작 중 예외 또는 재생 중 ffmpeg 오류(`after` 콜백의 `error`, discord.py 2.7+에서 비정상 종료가 전달됨)
-    - 재생 중 실패(`no_permission`·`connect_failed`·`playback_failed`)는 요청 출처(API/`!play`)를 구분하지 않고 해당 재생의 `discordId`로 발행
+    - `playback_failed`: 재생 시작 중 예외 또는 재생 중 ffmpeg 오류
   - JSON 형식 오류, 미등록 `action`, `discordId` 누락·부적합 요청은 경고 로그 후 폐기
 - **Environment Variables:**
   - `DISCORD_TOKEN`: Discord bot 토큰
