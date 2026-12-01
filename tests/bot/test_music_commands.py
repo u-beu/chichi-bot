@@ -40,15 +40,20 @@ class TestCogPlay:
         [
             (None, "최신곡 모음", False),
             ("https://youtu.be/x", "https://youtu.be/x", True),
+            ("https://www.youtube.com/watch?v=x", "https://www.youtube.com/watch?v=x", True),
+            ("https://example.com/x", "https://example.com/x", False),
+            ("이거 https://youtu.be/x 들어줘", "이거 https://youtu.be/x 들어줘", False),
         ],
-        ids=["default_query_when_no_arg", "detects_url_flag"],
+        ids=["default_query_when_no_arg", "detects_url_flag", "detects_youtube_watch_url",
+             "other_domain_is_search_query", "url_inside_sentence_is_search_query"],
     )
     async def test_builds_correct_search_query(self, mock_ctx, arg, expected_query, expected_is_url):
         """[목적] arg 값에 따라 검색어/URL 여부를 올바르게 판단해 조회하는지 검증
 
         [검증]
         1. arg가 없으면 기본 검색어("최신곡 모음")로 is_url=False 조회됨
-        2. arg에 "https://"가 포함되면 원문 그대로 is_url=True 조회됨
+        2. arg가 단일 토큰이고 호스트가 유튜브(youtube.com/youtu.be 계열)인 https URL이면 원문 그대로 is_url=True 조회됨
+        3. 타 도메인 URL, 문장 중간에 섞인 URL은 is_url=False로 검색어 처리됨
         """
         bot = MagicMock()
         cog = MusicCog(bot)
