@@ -7,7 +7,6 @@ import redis
 
 from bot.music import handle_api_playback, send_playback_failure
 
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 BOT_QUEUE_KEY = os.getenv("BOT_QUEUE_KEY", "bot:commands")

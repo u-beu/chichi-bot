@@ -3,20 +3,20 @@ import json
 import logging
 import os
 from typing import Optional
+from urllib.parse import urlparse
 import discord
 import yt_dlp
 from discord.ext import commands
 
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 SPRING_PLAY_HISTORY_QUEUE_KEY = os.getenv("SPRING_PLAY_HISTORY_QUEUE_KEY", "spring:play-history")
 SPRING_PLAYBACK_FAILURE_QUEUE_KEY = os.getenv("SPRING_PLAYBACK_FAILURE_QUEUE_KEY", "spring:playback-failure")
 MAX_DURATION = 7200
+YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
 YDL_OPTIONS = {
     'format': 'bestaudio/best',
     'quiet': True,
-    'default_search': 'ytsearch',
     'noplaylist': True,
 }
 FFMPEG_OPTIONS = {
@@ -42,7 +42,6 @@ class VideoTooLongError(Exception):
     def __init__(self, duration, max_duration):
         super().__init__(f"영상 길이({duration}s)는 {max_duration}s(2시간) 미만이어야 합니다.")
         self.duration = duration
-        self.max_duration = max_duration
   
 def get_song_info(query: str, *, from_url: bool = False):
     extract_target = query if from_url else f"ytsearch1:{query}"
@@ -287,7 +286,8 @@ class MusicCog(commands.Cog):
 
         arg = " ".join(args)
 
-        if "https://" in arg:
+        parsed = urlparse(arg)
+        if len(args) == 1 and parsed.scheme == "https" and parsed.hostname in YOUTUBE_HOSTS:
             is_url = True
 
         song = await get_info_async(ctx, arg, is_url=is_url)

@@ -9,7 +9,6 @@ YDL_OPTIONS = {
     'format': 'bestaudio/best',
     'quiet': True,
     'noplaylist': True,
-    'extract_audio': True,
     # 'web' 클라이언트 단독으로는 YouTube가 SABR 스트리밍을 강제해 직접 URL이 아예 안 나오거나,
     # 나온 URL도 ffmpeg 등 외부 클라이언트로 요청 시 403이 발생. android 클라이언트를 우선 시도해야
     # ffmpeg/librosa가 바로 읽을 수 있는 URL을 받는다.
