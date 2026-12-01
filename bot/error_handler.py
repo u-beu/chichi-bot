@@ -4,7 +4,6 @@ from discord.ext import commands
 from discord.ext.commands import CommandNotFound
 from .music import VideoTooLongError
 
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 def setup_error_handlers(bot):
