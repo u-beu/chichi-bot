@@ -16,7 +16,7 @@
   - 처리 중 예외는 로그 후 `LREM`(재시작마다 재처리 방지), 종료(취소)·크래시는 `LREM`하지 않아 다음 기동 때 재처리됨
   - at-least-once: `LREM` 직전 크래시 시 같은 요청이 한 번 더 처리되어 같은 곡이 중복 재생될 수 있음 (알려진 한계)
 - **Queue Schema (Redis List):**
-  - 소비: `bot:commands` <- `{"action": "playback", "discordId", "query"}`
+  - 소비: `bot:commands` <- `{"action": "playback", "discordId", "query", "videoId"}`
   - 발행: `spring:play-history` -> `{"title", "uploader", "image", "videoId", "discordId"}`
   - 발행: `spring:playback-failure` -> `{"discordId", "status"}` (API 재생 요청 실패 시 발행, `status`는 아래 6종)
     - `not_in_voice`: 요청 시점 또는 검색 직후 사용자가 어느 길드의 음성 채널에도 없음
@@ -38,6 +38,7 @@
   - 채널 연결 해제, 권한 확인 작업의 안전한 처리
   - 대기열이 비었거나 요청자가 음성 채널을 나가면 대기열 삭제 및 음성 연결 종료
   - 웹 UI(API) 재생 요청은 `!play`와 동일하게 재생 중이면 현재 곡을 중단하고 즉시 재생
+  - 웹 UI(API) 재생 요청에 `videoId`가 있으면 검색 없이 해당 영상을 바로 resolve하고, 없을 때만 `query`로 검색
   - `!stop`은 대기열을 삭제하고 음성 채널에서 퇴장(완전 종료). 이어 듣기는 `!pause`/`!resume`으로 처리하며, 일시정지 중인 곡도 재생 중으로 취급
   - `!pause` 후 `PAUSE_TIMEOUT_SEC`(20분) 안에 `!resume`하지 않으면 대기열 삭제 및 음성 연결 종료 (스트림 URL 만료 및 연결 점유 방지)
   - `!skip`/`!stop`/`!pause`/`!resume`/`!clear`는 호출자가 음성 채널에 있어야 하며, 모든 명령은 서버(길드)에서만 사용 가능(DM은 `cog_check`에서 차단)
