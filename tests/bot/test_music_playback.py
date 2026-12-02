@@ -19,6 +19,14 @@ def _make_guild(guild_id, voice_user_ids):
     return guild
 
 
+def _make_voice_client(voice_client_factory, member_bots=(False,)):
+    """members(봇 여부 목록)를 가진 음성 채널과 그 채널에 연결된 voice_client 목."""
+    channel = MagicMock()
+    channel.members = [MagicMock(bot=b) for b in member_bots]
+    channel.send = AsyncMock()
+    return channel, voice_client_factory(is_connected=True, channel=channel)
+
+
 class TestHandleApiPlayback:
     @pytest.mark.asyncio
     async def test_user_not_in_any_voice_returns_not_in_voice(self):
@@ -235,6 +243,23 @@ class TestHandleApiPlayback:
 
         assert result == expected_status
 
+    @pytest.mark.asyncio
+    async def test_song_stores_requester_discord_id(self, mock_bot):
+        """[목적] 큐에 추가되는 곡 dict에 요청자 discord_id가 저장되는지 검증
+
+        [검증]
+        1. 큐 맨 앞 song["discord_id"]가 요청자 id(2)와 같음
+        """
+        mock_bot.guilds = [_make_guild(1, [2])]
+
+        with patch("bot.music.guild_music_queues", {}) as mock_queues, \
+                patch("bot.music.get_song_info", return_value={"title": "t", "video_id": "v"}), \
+                patch("discord.utils.get", return_value=None), \
+                patch("bot.music.play_music", new_callable=AsyncMock, return_value=None):
+            await handle_api_playback(mock_bot, 2, "query")
+
+        assert mock_queues[1][0]["discord_id"] == 2
+
 
 class TestAfterPlaying:
     @pytest.mark.asyncio
@@ -254,19 +279,23 @@ class TestAfterPlaying:
         mock_play_music.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_member_left_voice_clears_queue_and_disconnects(self, mock_bot, voice_client_factory):
-        """[목적] 재생 중 요청자가 음성 채널을 나가면 대기열을 비우고 연결을 종료하는지 검증
+    @pytest.mark.parametrize(
+        "member_bots",
+        [(), (True,), (True, True)],
+        ids=["empty_channel", "only_bot", "only_bots"],
+    )
+    async def test_no_human_in_channel_clears_queue_and_disconnects(self, mock_bot, voice_client_factory, member_bots):
+        """[목적] 음성 채널에 봇 외 사용자가 0명이면 대기열을 비우고 연결을 종료하는지 검증
 
         [검증]
         1. guild_music_queues에서 해당 길드 큐가 제거됨
         2. voice_client.disconnect가 호출됨
         3. play_music이 호출되지 않음
         """
-        guild = _make_guild(1, [])
+        guild = MagicMock(id=1)
+        _channel, voice_client = _make_voice_client(voice_client_factory, member_bots)
 
-        voice_client = voice_client_factory(is_connected=True)
-
-        with patch("bot.music.guild_music_queues", {1: [{"title": "t"}]}) as mock_queues, \
+        with patch("bot.music.guild_music_queues", {1: [{"title": "t", "discord_id": 1}]}) as mock_queues, \
                 patch("discord.utils.get", return_value=voice_client), \
                 patch("bot.music.play_music", new_callable=AsyncMock) as mock_play_music:
             after_playing(mock_bot, guild, 1)
@@ -277,24 +306,51 @@ class TestAfterPlaying:
         mock_play_music.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_empty_queue_sends_message_and_disconnects(self, mock_bot, member_in_voice_channel, voice_client_factory):
-        """[목적] 재생 후 대기열이 비어있으면 안내 메시지 전송 후 연결을 종료하는지 검증
+    async def test_requester_left_but_other_user_remains_keeps_playing(self, mock_bot, voice_client_factory):
+        """[목적] 요청자가 나갔어도 다른 사용자가 남아 있으면 계속 재생하는지 검증
 
         [검증]
-        1. 음성 채널에 빈 대기열 안내 메시지가 전송됨
-        2. voice_client.disconnect가 호출됨
-        3. guild_music_queues에서 해당 길드 큐가 제거됨
+        1. 대기열이 유지됨
+        2. disconnect가 호출되지 않음
+        3. 다음 곡 요청자(B)로 play_music이 호출됨
         """
-        guild, _member, channel = member_in_voice_channel()
+        guild = MagicMock(id=1)
+        _channel, voice_client = _make_voice_client(voice_client_factory, (True, False))
+        queue = [{"title": "t", "discord_id": 2}]
 
-        voice_client = voice_client_factory(is_connected=True)
-
-        with patch("bot.music.guild_music_queues", {1: []}) as mock_queues, \
-                patch("discord.utils.get", return_value=voice_client):
+        with patch("bot.music.guild_music_queues", {1: queue}) as mock_queues, \
+                patch("discord.utils.get", return_value=voice_client), \
+                patch("bot.music.send_playback_failure", new_callable=AsyncMock), \
+                patch("bot.music.play_music", new_callable=AsyncMock, return_value=None) as mock_play_music:
             after_playing(mock_bot, guild, 1)
             await asyncio.sleep(0.01)
 
-        channel.send.assert_called_once_with("❌ 빈 대기열입니다. 재생을 종료합니다.")
+        assert mock_queues[1] == queue
+        voice_client.disconnect.assert_not_called()
+        mock_play_music.assert_called_once_with(mock_bot, guild, 2, ctx=None, is_refresh=True)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("use_ctx", [False, True], ids=["sends_to_voice_channel", "sends_to_ctx"])
+    async def test_empty_queue_sends_message_and_disconnects(self, mock_bot, voice_client_factory, use_ctx):
+        """[목적] 재생 후 대기열이 비어있으면 안내 메시지 전송 후 연결을 종료하는지 검증
+
+        [검증]
+        1. ctx가 있으면 ctx로, 없으면 voice_client.channel로 빈 대기열 안내가 전송됨
+        2. voice_client.disconnect가 호출됨
+        3. guild_music_queues에서 해당 길드 큐가 제거됨
+        """
+        guild = MagicMock(id=1)
+        channel, voice_client = _make_voice_client(voice_client_factory)
+        ctx = MagicMock()
+        ctx.send = AsyncMock()
+
+        with patch("bot.music.guild_music_queues", {1: []}) as mock_queues, \
+                patch("discord.utils.get", return_value=voice_client):
+            after_playing(mock_bot, guild, 1, ctx=ctx if use_ctx else None)
+            await asyncio.sleep(0.01)
+
+        target = ctx if use_ctx else channel
+        target.send.assert_called_once_with("❌ 빈 대기열입니다. 재생을 종료합니다.")
         voice_client.disconnect.assert_called_once()
         assert 1 not in mock_queues
 
@@ -304,28 +360,25 @@ class TestAfterPlaying:
         [None, Exception("ffmpeg crashed")],
         ids=["no_error", "with_error_still_schedules_next"],
     )
-    async def test_queue_has_songs_plays_next_regardless_of_error(
-        self, mock_bot, member_in_voice_channel, voice_client_factory, error
-    ):
+    async def test_queue_has_songs_plays_next_regardless_of_error(self, mock_bot, voice_client_factory, error):
         """[목적] 재생 후 대기열에 곡이 남아있으면 error 발생 여부와 무관하게 다음 곡을 재생하는지 검증
 
         [검증]
-        1. error가 없을 때 play_music이 ctx 유지, is_refresh=True로 호출됨
-        2. error가 전달되어도(로깅만 되고) play_music 호출은 동일하게 발생함
+        1. play_music이 다음 곡 요청자 id, ctx 유지, is_refresh=True로 호출됨
+        2. error가 전달되어도 play_music 호출은 동일하게 발생함
         """
-        guild, _member, _channel = member_in_voice_channel()
+        guild = MagicMock(id=1)
         ctx = MagicMock()
+        _channel, voice_client = _make_voice_client(voice_client_factory)
 
-        voice_client = voice_client_factory(is_connected=True)
-
-        with patch("bot.music.guild_music_queues", {1: [{"title": "t"}]}), \
+        with patch("bot.music.guild_music_queues", {1: [{"title": "t", "discord_id": 2}]}), \
                 patch("discord.utils.get", return_value=voice_client), \
                 patch("bot.music.send_playback_failure", new_callable=AsyncMock), \
                 patch("bot.music.play_music", new_callable=AsyncMock, return_value=None) as mock_play_music:
             after_playing(mock_bot, guild, 1, ctx=ctx, error=error)
             await asyncio.sleep(0.01)
 
-        mock_play_music.assert_called_once_with(mock_bot, guild, 1, ctx=ctx, is_refresh=True)
+        mock_play_music.assert_called_once_with(mock_bot, guild, 2, ctx=ctx, is_refresh=True)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -333,19 +386,19 @@ class TestAfterPlaying:
         [(Exception("ffmpeg crashed"), True), (None, False)],
         ids=["with_error_sends_playback_failed", "no_error_sends_nothing"],
     )
-    async def test_playback_error_publishes_playback_failed(
-        self, mock_bot, member_in_voice_channel, voice_client_factory, error, expect_failure_sent
+    async def test_playback_error_publishes_playback_failed_to_song_requester(
+        self, mock_bot, voice_client_factory, error, expect_failure_sent
     ):
-        """[목적] 재생 중 error가 전달되면 playback_failed가 발행되는지 검증
+        """[목적] 재생 중 error가 전달되면 그 곡 요청자(A)에게 playback_failed가 발행되는지 검증
 
         [검증]
-        1. error가 있으면 discord_id, bot.redis_client, "playback_failed"로 send_playback_failure가 호출됨
+        1. error가 있으면 after_playing의 discord_id(A)로만 send_playback_failure가 호출됨 (다음 곡 요청자 B 아님)
         2. error가 없으면 send_playback_failure가 호출되지 않음
         """
-        guild, _member, _channel = member_in_voice_channel()
-        voice_client = voice_client_factory(is_connected=True)
+        guild = MagicMock(id=1)
+        _channel, voice_client = _make_voice_client(voice_client_factory)
 
-        with patch("bot.music.guild_music_queues", {1: [{"title": "t"}]}), \
+        with patch("bot.music.guild_music_queues", {1: [{"title": "t", "discord_id": 2}]}), \
                 patch("discord.utils.get", return_value=voice_client), \
                 patch("bot.music.send_playback_failure", new_callable=AsyncMock) as mock_failure, \
                 patch("bot.music.play_music", new_callable=AsyncMock, return_value=None):
@@ -366,39 +419,39 @@ class TestAfterPlaying:
         ],
         ids=["status_returned", "exception_raised"],
     )
-    async def test_next_song_failure_publishes_status(
-        self, mock_bot, member_in_voice_channel, voice_client_factory, play_music_kwargs, expected_status
+    async def test_next_song_failure_publishes_status_to_next_requester(
+        self, mock_bot, voice_client_factory, play_music_kwargs, expected_status
     ):
-        """[목적] 다음 곡 재생이 실패하면 해당 status가 발행되는지 검증
+        """[목적] A 곡 종료 후 B 곡 시작이 실패하면 B에게 해당 status가 발행되는지 검증
 
         [검증]
-        1. play_music이 status를 반환하면 그 status로 send_playback_failure가 호출됨
-        2. play_music이 예외를 던지면 "playback_failed"로 send_playback_failure가 호출됨
+        1. play_music이 B의 discord_id로 호출됨
+        2. play_music이 status를 반환하면 그 status로, 예외를 던지면 "playback_failed"로 B에게 send_playback_failure가 호출됨
         """
-        guild, _member, _channel = member_in_voice_channel()
-        voice_client = voice_client_factory(is_connected=True)
+        guild = MagicMock(id=1)
+        _channel, voice_client = _make_voice_client(voice_client_factory)
 
-        with patch("bot.music.guild_music_queues", {1: [{"title": "t"}]}), \
+        with patch("bot.music.guild_music_queues", {1: [{"title": "t", "discord_id": 2}]}), \
                 patch("discord.utils.get", return_value=voice_client), \
                 patch("bot.music.send_playback_failure", new_callable=AsyncMock) as mock_failure, \
-                patch("bot.music.play_music", new_callable=AsyncMock, **play_music_kwargs):
+                patch("bot.music.play_music", new_callable=AsyncMock, **play_music_kwargs) as mock_play_music:
             after_playing(mock_bot, guild, 1)
             await asyncio.sleep(0.01)
 
-        mock_failure.assert_called_once_with(1, mock_bot.redis_client, expected_status)
-
+        assert mock_play_music.call_args.args[2] == 2
+        mock_failure.assert_called_once_with(2, mock_bot.redis_client, expected_status)
 
     @pytest.mark.asyncio
-    async def test_member_left_voice_logs_removed_song_count(self, mock_bot, voice_client_factory, caplog):
-        """[목적] 요청자 이탈로 대기열을 삭제할 때 삭제된 곡 수가 INFO 로그에 남는지 검증
+    async def test_no_human_logs_removed_song_count(self, mock_bot, voice_client_factory, caplog):
+        """[목적] 사용자 부재로 대기열을 삭제할 때 삭제된 곡 수가 INFO 로그에 남는지 검증
 
         [검증]
         1. INFO 로그에 삭제된 곡 수(2)가 포함됨
         2. 대기열이 삭제됨
         3. voice_client.disconnect가 호출됨
         """
-        guild = _make_guild(1, [])
-        voice_client = voice_client_factory(is_connected=True)
+        guild = MagicMock(id=1)
+        _channel, voice_client = _make_voice_client(voice_client_factory, (True,))
 
         with caplog.at_level(logging.INFO), \
                 patch("bot.music.guild_music_queues", {1: [{"title": "a"}, {"title": "b"}]}) as mock_queues, \
@@ -406,24 +459,25 @@ class TestAfterPlaying:
             after_playing(mock_bot, guild, 1)
             await asyncio.sleep(0.01)
 
-        records = [r for r in caplog.records if r.levelno == logging.INFO and "삭제된 곡 수=2" in r.getMessage()]
+        records = [
+            r for r in caplog.records
+            if r.levelno == logging.INFO and "음성 채널에 사용자가 없어" in r.getMessage() and "삭제된 곡 수=2" in r.getMessage()
+        ]
         assert len(records) == 1
         assert 1 not in mock_queues
         voice_client.disconnect.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_empty_queue_send_failure_logs_error_and_disconnects(
-        self, mock_bot, member_in_voice_channel, voice_client_factory, caplog
-    ):
+    async def test_empty_queue_send_failure_logs_error_and_disconnects(self, mock_bot, voice_client_factory, caplog):
         """[목적] 빈 대기열 안내 전송이 실패해도 에러를 로깅하고 연결 종료는 진행되는지 검증
 
         [검증]
         1. ERROR 로그("빈 대기열 안내 전송 실패")가 남음
         2. voice_client.disconnect가 호출됨
         """
-        guild, _member, channel = member_in_voice_channel()
+        guild = MagicMock(id=1)
+        channel, voice_client = _make_voice_client(voice_client_factory)
         channel.send = AsyncMock(side_effect=Exception("send fail"))
-        voice_client = voice_client_factory(is_connected=True)
 
         with caplog.at_level(logging.ERROR), \
                 patch("bot.music.guild_music_queues", {1: []}), \
@@ -468,8 +522,8 @@ class TestAfterPlaying:
         [검증]
         1. next() 내부에서 처리되지 않은 예외가 발생하면 ERROR 로그("after_playing 후속 처리 실패")가 남음
         """
-        guild = _make_guild(1, [])
-        voice_client = voice_client_factory(is_connected=True)
+        guild = MagicMock(id=1)
+        _channel, voice_client = _make_voice_client(voice_client_factory)
         voice_client.disconnect = AsyncMock(side_effect=RuntimeError("disconnect fail"))
 
         with caplog.at_level(logging.ERROR), \
@@ -492,7 +546,7 @@ class TestPlayMusic:
         ids=["no_connect_permission_sends_to_member_channel", "no_speak_permission_sends_to_ctx_channel"],
     )
     async def test_no_permission_sends_guidance_and_returns_early(
-        self, member_in_voice_channel, connect, speak, use_ctx
+        self, mock_bot, member_in_voice_channel, connect, speak, use_ctx
     ):
         """[목적] 음성 채널 연결/발언 권한이 없으면 안내 메시지 전송 후 no_permission을 반환하며 조기 종료되는지 검증
 
@@ -500,37 +554,35 @@ class TestPlayMusic:
         0. "no_permission"을 반환함
         1. connect 권한이 없고 ctx 미제공 시 멤버의 음성 채널로 권한 안내 메시지가 전송됨
         2. speak 권한이 없고 ctx 제공 시 ctx로 권한 안내 메시지가 전송됨
-        3. 두 경우 모두 voice_client 조회(discord.utils.get)가 호출되지 않음(조기 return)
+        3. 두 경우 모두 연결(connect)이 시도되지 않음
         """
-        bot = MagicMock()
         guild, member, channel = member_in_voice_channel(connect=connect, speak=speak)
         ctx = MagicMock()
         ctx.send = AsyncMock()
 
-        with patch("discord.utils.get") as mock_get:
-            result = await play_music(bot, guild, member.id, ctx=ctx if use_ctx else None, is_refresh=False)
+        with patch("discord.utils.get", return_value=None):
+            result = await play_music(mock_bot, guild, member.id, ctx=ctx if use_ctx else None, is_refresh=False)
 
         assert result == "no_permission"
         target = ctx if use_ctx else channel
         target.send.assert_called_once_with("⛔ 해당 음성 채널에 연결 권한이 없습니다.")
-        mock_get.assert_not_called()
+        channel.connect.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_empty_queue_connects_but_returns_early(self, member_in_voice_channel):
+    async def test_empty_queue_connects_but_returns_early(self, mock_bot, member_in_voice_channel):
         """[목적] 음성 채널 연결은 하되 대기열이 비어있으면 재생 없이 종료되는지 검증
 
         [검증]
         1. member_voice_channel.connect가 호출됨
         2. send_play_history가 호출되지 않음
         """
-        bot = MagicMock()
         guild, member, channel = member_in_voice_channel()
         channel.connect = AsyncMock(return_value=MagicMock())
 
         with patch("bot.music.guild_music_queues", {}), \
                 patch("discord.utils.get", return_value=None), \
                 patch("bot.music.send_play_history", new_callable=AsyncMock) as mock_send_history:
-            await play_music(bot, guild, member.id, is_refresh=False)
+            await play_music(mock_bot, guild, member.id, is_refresh=False)
 
         channel.connect.assert_called_once()
         mock_send_history.assert_not_called()
@@ -565,15 +617,21 @@ class TestPlayMusic:
         mock_send_history.assert_called_once_with(song, 42, mock_bot.redis_client)
 
     @pytest.mark.asyncio
-    async def test_moves_to_member_channel_when_different(self, mock_bot, member_in_voice_channel, voice_client_factory):
-        """[목적] 기존 voice_client가 다른 채널에 있으면 멤버의 채널로 이동하는지 검증
+    async def test_connected_voice_client_channel_is_used_without_move(
+        self, mock_bot, member_in_voice_channel, voice_client_factory
+    ):
+        """[목적] 이미 연결된 경우 voice_client 채널을 그대로 사용하고 이동/재연결하지 않는지 검증
 
         [검증]
-        1. voice_client.move_to가 멤버의 음성 채널로 호출됨
+        1. voice_client.move_to와 요청자 채널의 connect가 호출되지 않음
+        2. voice_client.play가 호출됨
+        3. 재생중 메시지가 voice_client.channel로 전송됨
         """
-        guild, member, channel = member_in_voice_channel()
-        other_channel = MagicMock()
-        voice_client = voice_client_factory(is_connected=True, channel=other_channel)
+        guild, member, member_channel = member_in_voice_channel()
+        bot_channel = MagicMock()
+        bot_channel.send = AsyncMock()
+        bot_channel.voice_states = {member.id: MagicMock()}
+        voice_client = voice_client_factory(is_connected=True, channel=bot_channel)
 
         song = {"title": "t", "source": "s", "video_id": "v"}
 
@@ -585,7 +643,69 @@ class TestPlayMusic:
             await play_music(mock_bot, guild, member.id, is_refresh=False)
             await asyncio.sleep(0)
 
-        voice_client.move_to.assert_called_once_with(channel)
+        voice_client.move_to.assert_not_called()
+        member_channel.connect.assert_not_called()
+        voice_client.play.assert_called_once()
+        bot_channel.send.assert_called_once_with("🎶 재생중: **t**")
+
+    @pytest.mark.asyncio
+    async def test_connected_voice_client_works_without_requester_in_voice(self, mock_bot, voice_client_factory):
+        """[목적] 연결돼 있으면 요청자가 어느 음성 채널에도 없어도 재생이 진행되는지 검증
+
+        [검증]
+        1. find_voice_channel 없이도 조기 종료되지 않고 voice_client.play가 호출됨
+        """
+        guild = _make_guild(1, [])
+        channel = MagicMock()
+        channel.send = AsyncMock()
+        channel.voice_states = {}
+        voice_client = voice_client_factory(is_connected=True, channel=channel)
+
+        with patch("bot.music.guild_music_queues", {1: [{"title": "t", "source": "s", "video_id": "v"}]}), \
+                patch("discord.utils.get", return_value=voice_client), \
+                patch("discord.FFmpegPCMAudio", return_value=MagicMock()), \
+                patch("discord.PCMVolumeTransformer", return_value=MagicMock()), \
+                patch("bot.music.send_play_history", new_callable=AsyncMock):
+            await play_music(mock_bot, guild, 1, is_refresh=False)
+
+        voice_client.play.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_requester_left_skips_history_but_plays_and_next_requester_gets_history(
+        self, mock_bot, voice_client_factory, caplog
+    ):
+        """[목적] A 이탈 후 B만 남으면 A의 곡은 재생되되 기록이 미발행되고, B의 곡은 B에게 기록이 발행되는지 검증
+
+        [검증]
+        1. A(1)의 곡: voice_client.play 호출, send_play_history 미호출, INFO 로그("요청자 부재로 재생 기록 미발행")
+        2. B(2)의 곡: send_play_history가 (song_b, 2, redis_client)로 호출됨
+        """
+        guild = MagicMock(id=1)
+        channel = MagicMock()
+        channel.send = AsyncMock()
+        channel.voice_states = {2: MagicMock()}
+        voice_client = voice_client_factory(is_connected=True, channel=channel)
+        song_a = {"title": "A", "source": "sa", "video_id": "va", "discord_id": 1}
+        song_b = {"title": "B", "source": "sb", "video_id": "vb", "discord_id": 2}
+
+        with caplog.at_level(logging.INFO), \
+                patch("bot.music.guild_music_queues", {1: [song_a, song_b]}), \
+                patch("discord.utils.get", return_value=voice_client), \
+                patch("discord.FFmpegPCMAudio", return_value=MagicMock()), \
+                patch("discord.PCMVolumeTransformer", return_value=MagicMock()), \
+                patch("bot.music.send_play_history", new_callable=AsyncMock) as mock_send_history:
+            await play_music(mock_bot, guild, 1, is_refresh=False)
+
+            voice_client.play.assert_called_once()
+            mock_send_history.assert_not_called()
+            assert any(
+                r.levelno == logging.INFO and "요청자 부재로 재생 기록 미발행" in r.getMessage() for r in caplog.records
+            )
+
+            await play_music(mock_bot, guild, 2, is_refresh=False)
+
+        assert voice_client.play.call_count == 2
+        mock_send_history.assert_called_once_with(song_b, 2, mock_bot.redis_client)
 
     @pytest.mark.asyncio
     async def test_is_refresh_requeries_song_info(self, mock_bot, member_in_voice_channel, voice_client_factory):
@@ -644,19 +764,17 @@ class TestPlayMusic:
 
     @pytest.mark.asyncio
     async def test_user_not_in_voice_returns_without_action(self, mock_bot):
-        """[목적] 요청자가 길드의 음성 채널에 없으면 아무 동작 없이 종료되는지 검증
+        """[목적] 연결도 없고 요청자도 음성 채널에 없으면 아무 동작 없이 종료되는지 검증
 
         [검증]
         1. None을 반환함
-        2. voice_client 조회(discord.utils.get)가 호출되지 않음
         """
         guild = _make_guild(1, [])
 
-        with patch("discord.utils.get") as mock_get:
+        with patch("discord.utils.get", return_value=None):
             result = await play_music(mock_bot, guild, 1, is_refresh=False)
 
         assert result is None
-        mock_get.assert_not_called()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -689,9 +807,8 @@ class TestPlayMusic:
         target.send.assert_called_once_with("⚠️ 음성 채널 연결에 실패했습니다.")
         mock_send_history.assert_not_called()
 
-
     @pytest.mark.asyncio
-    async def test_no_permission_logs_warning(self, member_in_voice_channel, caplog):
+    async def test_no_permission_logs_warning(self, mock_bot, member_in_voice_channel, caplog):
         """[목적] 봇 권한이 없을 때 WARNING 로그가 남는지 검증
 
         [검증]
@@ -701,13 +818,13 @@ class TestPlayMusic:
         guild, member, _channel = member_in_voice_channel(connect=False, speak=False)
 
         with caplog.at_level(logging.WARNING):
-            result = await play_music(MagicMock(), guild, member.id, is_refresh=False)
+            result = await play_music(mock_bot, guild, member.id, is_refresh=False)
 
         assert result == "no_permission"
         assert any(r.levelno == logging.WARNING and "권한 없음" in r.getMessage() for r in caplog.records)
 
     @pytest.mark.asyncio
-    async def test_member_not_in_voice_logs_warning(self, caplog):
+    async def test_member_not_in_voice_logs_warning(self, mock_bot, caplog):
         """[목적] 요청자가 음성 채널에 없을 때 WARNING 로그가 남는지 검증
 
         [검증]
@@ -716,7 +833,7 @@ class TestPlayMusic:
         guild = _make_guild(1, [])
 
         with caplog.at_level(logging.WARNING):
-            await play_music(MagicMock(), guild, 1, is_refresh=False)
+            await play_music(mock_bot, guild, 1, is_refresh=False)
 
         assert any(r.levelno == logging.WARNING and "음성 채널 없음" in r.getMessage() for r in caplog.records)
 
