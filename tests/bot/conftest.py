@@ -70,6 +70,7 @@ async def mock_bot():
     bot = MagicMock()
     bot.loop = asyncio.get_running_loop()
     bot.redis_client = MagicMock()
+    bot.voice_clients = []  # MagicMock이면 discord.utils.get이 코루틴을 반환함
     return bot
 
 

@@ -126,6 +126,7 @@ async def handle_api_playback(bot: commands.Bot, discord_id: int, query: str, vi
         logger.info(f"handle api playback 검색 중 음성 채널 이탈: {discord_id}")
         return "not_in_voice"
 
+    song["discord_id"] = discord_id
     queue = guild_music_queues.setdefault(guild.id, [])
     queue.insert(0, song)
 
@@ -158,18 +159,18 @@ def after_playing(bot: commands.Bot, guild: discord.Guild, discord_id: int, ctx:
         if not voice_client or not voice_client.is_connected():
             return 
         
-        member_voice_channel = find_voice_channel(guild, discord_id)
-        if not member_voice_channel:
+        voice_channel = voice_client.channel
+        if not any(not m.bot for m in voice_channel.members):
             removed = len(guild_music_queues.pop(guild.id, []))
-            logger.info("요청자 음성 채널 이탈로 대기열 삭제 및 연결 종료: guild=%s, discord_id=%s, 삭제된 곡 수=%d",
-                        guild.id, discord_id, removed)
+            logger.info("음성 채널에 사용자가 없어 대기열 삭제 및 연결 종료: guild=%s, 삭제된 곡 수=%d",
+                        guild.id, removed)
             await voice_client.disconnect()
             return
 
         queue = guild_music_queues.get(guild.id, [])
         if not queue:
             guild_music_queues.pop(guild.id, None)
-            target_channel = ctx if ctx else member_voice_channel
+            target_channel = ctx if ctx else voice_channel
             try:
                 await target_channel.send("❌ 빈 대기열입니다. 재생을 종료합니다.")
             except Exception:
@@ -177,13 +178,14 @@ def after_playing(bot: commands.Bot, guild: discord.Guild, discord_id: int, ctx:
             await voice_client.disconnect()
             return
 
+        next_discord_id = queue[0]["discord_id"]
         try:
-            status = await play_music(bot, guild, discord_id, ctx=ctx, is_refresh=True)
+            status = await play_music(bot, guild, next_discord_id, ctx=ctx, is_refresh=True)
         except Exception:
             logger.exception("예외 발생: 다음 곡 재생 실패")
             status = "playback_failed"
         if status:
-            await send_playback_failure(discord_id, bot.redis_client, status)
+            await send_playback_failure(next_discord_id, bot.redis_client, status)
 
     future = asyncio.run_coroutine_threadsafe(next(), bot.loop)
     future.add_done_callback(_log_future_exception)
@@ -192,10 +194,14 @@ def after_playing(bot: commands.Bot, guild: discord.Guild, discord_id: int, ctx:
 async def play_music(bot: commands.Bot, guild: discord.Guild, discord_id: int, ctx: commands.Context=None, *, is_refresh: bool) -> Optional[str]:
     """재생을 시작하지 못한 사유가 있으면 실패 status(문자열)를 반환."""
 
-    member_voice_channel = find_voice_channel(guild, discord_id)
-    if not member_voice_channel:
-        logger.warning("play_music 음성 채널 없음: guild=%s, discord_id=%s", guild.id, discord_id)
-        return
+    voice_client = discord.utils.get(bot.voice_clients, guild=guild)
+    if voice_client and voice_client.is_connected():
+        member_voice_channel = voice_client.channel
+    else:
+        member_voice_channel = find_voice_channel(guild, discord_id)
+        if not member_voice_channel:
+            logger.warning("play_music 음성 채널 없음: guild=%s, discord_id=%s", guild.id, discord_id)
+            return
 
     permissions = member_voice_channel.permissions_for(guild.me)
     if not permissions.connect or not permissions.speak:
@@ -204,13 +210,8 @@ async def play_music(bot: commands.Bot, guild: discord.Guild, discord_id: int, c
         await target_channel.send("⛔ 해당 음성 채널에 연결 권한이 없습니다.")
         return "no_permission"
 
-    voice_client = discord.utils.get(bot.voice_clients, guild=guild)
-
     try:
-        if voice_client and voice_client.is_connected():
-            if voice_client.channel != member_voice_channel:
-                await voice_client.move_to(member_voice_channel)
-        else:
+        if not (voice_client and voice_client.is_connected()):
             voice_client = await member_voice_channel.connect()
     except Exception:
         logger.exception("예외 발생: 음성 채널 연결 실패")
@@ -230,7 +231,10 @@ async def play_music(bot: commands.Bot, guild: discord.Guild, discord_id: int, c
         except Exception as e:
             logger.exception("예외 발생: 음원 정보 갱신 실패: %s", e)
 
-    await send_play_history(song, discord_id, bot.redis_client)
+    if discord_id in member_voice_channel.voice_states:
+        await send_play_history(song, discord_id, bot.redis_client)
+    else:
+        logger.info("요청자 부재로 재생 기록 미발행: guild=%s, discord_id=%s", guild.id, discord_id)
     source = discord.PCMVolumeTransformer(discord.FFmpegPCMAudio(song['source'], **FFMPEG_OPTIONS))
 
     voice_client.play(source, after=lambda e: after_playing(bot, guild, discord_id, ctx, e))
@@ -295,6 +299,7 @@ class MusicCog(commands.Cog):
             await ctx.send("❌ 노래 탐색에 실패했습니다.")
             return
 
+        song["discord_id"] = ctx.author.id
         voice_client = discord.utils.get(self.bot.voice_clients, guild=ctx.guild)
 
         if voice_client and (voice_client.is_playing() or voice_client.is_paused()):

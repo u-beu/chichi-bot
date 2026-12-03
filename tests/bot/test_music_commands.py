@@ -133,6 +133,36 @@ class TestCogPlay:
         mock_ctx.send.assert_called_once_with("▶️ 즉시 재생합니다.")
         mock_play_music.assert_called_once_with(bot, mock_ctx.guild, mock_ctx.author.id, ctx=mock_ctx, is_refresh=False)
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "arg, is_playing",
+        [("song", False), ("song", True), ("--add song", True)],
+        ids=["immediate_play", "interrupt_current", "add_to_queue"],
+    )
+    async def test_song_stores_requester_discord_id(self, mock_ctx, arg, is_playing):
+        """[목적] 어떤 경로로 큐에 들어가든 곡 dict에 요청자 discord_id가 저장되는지 검증
+
+        [검증]
+        1. 큐에 들어간 song["discord_id"]가 ctx.author.id와 같음
+        """
+        bot = MagicMock()
+        cog = MusicCog(bot)
+        mock_ctx.guild.id = 1
+        mock_ctx.author.id = 77
+        mock_ctx.bot = bot
+        voice_client = None
+        if is_playing:
+            voice_client = MagicMock()
+            voice_client.is_playing.return_value = True
+
+        with patch("bot.music.guild_music_queues", {}) as mock_queues, \
+                patch("bot.music.get_info_async", new_callable=AsyncMock, return_value={"title": "T"}), \
+                patch("discord.utils.get", return_value=voice_client), \
+                patch("bot.music.play_music", new_callable=AsyncMock):
+            await cog.play.callback(cog, mock_ctx, arg=arg)
+
+        assert mock_queues[1][0]["discord_id"] == 77
+
 
 class TestCogPlayPaused:
     @pytest.mark.asyncio
