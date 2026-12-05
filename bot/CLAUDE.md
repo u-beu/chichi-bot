@@ -16,15 +16,15 @@
   - 처리 중 예외는 로그 후 `LREM`(재시작마다 재처리 방지), 종료(취소)·크래시는 `LREM`하지 않아 다음 기동 때 재처리됨
   - at-least-once: `LREM` 직전 크래시 시 같은 요청이 한 번 더 처리되어 같은 곡이 중복 재생될 수 있음 (알려진 한계)
 - **Queue Schema (Redis List):**
-  - 소비: `bot:commands` <- `{"action": "playback", "discordId", "query", "videoId"}`
+  - 소비: `bot:commands` <- `{"action": "playback", "discordId", "query", "videoId", "mode"}` (`mode`는 `play`|`add`, 없거나 알 수 없는 값은 `play`로 처리)
   - 발행: `spring:play-history` -> `{"title", "uploader", "image", "videoId", "discordId"}`
   - 발행: `spring:playback-failure` -> `{"discordId", "status"}` (API 재생 요청 실패 시 발행, `status`는 아래 6종)
     - `not_in_voice`: 요청 시점 또는 검색 직후 사용자가 어느 길드의 음성 채널에도 없음
     - `video_too_long`: 영상 길이가 `MAX_DURATION`(2시간) 초과
     - `search_failed`: 그 외 곡 정보 조회 실패(검색 결과 없음, yt-dlp 오류, 라이브 영상 등)
     - `no_permission`: 봇의 음성 채널 connect/speak 권한 없음
-    - `connect_failed`: 음성 채널 `connect()`/`move_to()` 실패
-    - `playback_failed`: 재생 시작 중 예외 또는 재생 중 ffmpeg 오류
+    - `connect_failed`: 음성 채널 `connect()` 실패
+    - `playback_failed`: 재생 시작 중 예외, 재생 중 ffmpeg 오류 또는 대기열 다음 곡 시작 실패
   - JSON 형식 오류, 미등록 `action`, `discordId` 누락·부적합 요청은 경고 로그 후 폐기
 - **Environment Variables:**
   - `DISCORD_TOKEN`: Discord bot 토큰
@@ -39,6 +39,8 @@
   - 대기열이 비었거나 봇이 있는 음성 채널에 봇을 제외한 사용자가 없으면 대기열 삭제 및 음성 연결 종료
   - 곡마다 요청자 `discordId`를 저장. 재생 기록·재생 실패 알림은 해당 곡 요청자 기준으로 발행하고, 요청자가 나간 곡도 채널에 사용자가 있으면 재생하되 요청자가 봇 채널에 없으면 재생 기록은 발행하지 않음 (곡 시작 시점에만 판정)
   - 웹 UI(API) 재생 요청은 `!play`와 동일하게 재생 중이면 현재 곡을 중단하고 즉시 재생
+  - 웹 UI(API) 재생 요청 중 `mode=add`는 재생/일시정지 중일 때 `!play --add`처럼 현재 곡을 유지하고 대기열 맨 뒤에 추가 (재생 중이 아니면 즉시 재생)
+  - 웹 UI(API) 요청 곡은 대기열 추가·재생중 채팅 메시지 앞에 "🌐 웹에서 요청한 곡입니다." 안내를 붙임 (대기열을 거쳐 시작되는 곡도 유지)
   - 웹 UI(API) 재생 요청에 `videoId`가 있으면 검색 없이 해당 영상을 바로 resolve하고, 없을 때만 `query`로 검색
   - `!stop`은 대기열을 삭제하고 음성 채널에서 퇴장(완전 종료). 이어 듣기는 `!pause`/`!resume`으로 처리하며, 일시정지 중인 곡도 재생 중으로 취급
   - `!pause` 후 `PAUSE_TIMEOUT_SEC`(20분) 안에 `!resume`하지 않으면 대기열 삭제 및 음성 연결 종료 (스트림 URL 만료 및 연결 점유 방지)
