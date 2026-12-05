@@ -102,7 +102,7 @@ def find_voice_channel(guild: discord.Guild, discord_id: int):
     return next((vc for vc in guild.voice_channels if discord_id in vc.voice_states), None)
 
 
-async def handle_api_playback(bot: commands.Bot, discord_id: int, query: str, video_id: Optional[str] = None) -> Optional[str]:
+async def handle_api_playback(bot: commands.Bot, discord_id: int, query: str, video_id: Optional[str] = None, mode: str = "play") -> Optional[str]:
     """재생 처리에 실패하면 실패 status(문자열)를, 성공하면 None을 반환."""
     guild = next((g for g in bot.guilds if find_voice_channel(g, discord_id)), None)
     if not guild:
@@ -127,14 +127,23 @@ async def handle_api_playback(bot: commands.Bot, discord_id: int, query: str, vi
         return "not_in_voice"
 
     song["discord_id"] = discord_id
+    song["from_web"] = True
     queue = guild_music_queues.setdefault(guild.id, [])
-    queue.insert(0, song)
 
     voice_client = discord.utils.get(bot.voice_clients, guild=guild)
     if voice_client and (voice_client.is_playing() or voice_client.is_paused()):
+        if mode == "add":
+            queue.append(song)
+            try:
+                await voice_client.channel.send(f"🌐 웹에서 요청한 곡입니다.\n✅ 대기열 추가: **{song['title']}**")
+            except Exception as e:
+                logger.exception("예외 발생: %s", e)
+            return None
+        queue.insert(0, song)
         voice_client.stop()
         return None
 
+    queue.insert(0, song)
     try:
         return await play_music(bot, guild, discord_id, is_refresh=False)
     except Exception:
@@ -222,12 +231,14 @@ async def play_music(bot: commands.Bot, guild: discord.Guild, discord_id: int, c
     queue = guild_music_queues.get(guild.id, [])
     if not queue: return
     song = queue.pop(0)
+    from_web = song.get("from_web")
 
     if is_refresh:
         try:
             webUrl=f"https://www.youtube.com/watch?v={song['video_id']}"
             loop = bot.loop or asyncio.get_running_loop()
             song = await loop.run_in_executor(None, lambda: get_song_info(webUrl, from_url=True))
+            song["from_web"] = from_web
         except Exception as e:
             logger.exception("예외 발생: 음원 정보 갱신 실패: %s", e)
 
@@ -241,7 +252,8 @@ async def play_music(bot: commands.Bot, guild: discord.Guild, discord_id: int, c
     
     target_channel = ctx if ctx else member_voice_channel
     try:
-        await target_channel.send(f"🎶 재생중: **{song['title']}**")
+        web_notice = "🌐 웹에서 요청한 곡입니다.\n" if from_web else ""
+        await target_channel.send(f"{web_notice}🎶 재생중: **{song['title']}**")
     except Exception as e:
         logger.exception("예외 발생: %s", e)
 
