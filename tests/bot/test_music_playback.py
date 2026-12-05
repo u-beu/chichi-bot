@@ -260,6 +260,128 @@ class TestHandleApiPlayback:
 
         assert mock_queues[1][0]["discord_id"] == 2
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", ["play", "add"], ids=["play_mode", "add_mode"])
+    async def test_song_is_marked_from_web(self, mock_bot, mode):
+        """[목적] 웹 요청으로 큐에 추가되는 곡 dict에 from_web 플래그가 저장되는지 검증
+
+        [검증]
+        1. mode와 무관하게 큐 맨 앞 song["from_web"]이 True임
+        """
+        mock_bot.guilds = [_make_guild(1, [2])]
+
+        with patch("bot.music.guild_music_queues", {}) as mock_queues, \
+                patch("bot.music.get_song_info", return_value={"title": "t", "video_id": "v"}), \
+                patch("discord.utils.get", return_value=None), \
+                patch("bot.music.play_music", new_callable=AsyncMock, return_value=None):
+            await handle_api_playback(mock_bot, 2, "query", mode=mode)
+
+        assert mock_queues[1][0]["from_web"] is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("is_paused", [False, True], ids=["playing", "paused"])
+    async def test_add_mode_appends_to_queue_end_without_interrupt(self, mock_bot, voice_client_factory, is_paused):
+        """[목적] 재생/일시정지 중 add 모드는 대기열 맨 뒤에 추가하고 현재 곡을 끊지 않는지 검증
+
+        [검증]
+        1. None을 반환함
+        2. song이 큐 맨 뒤에 추가되고 기존 곡 순서가 유지됨
+        3. voice_client.stop과 play_music이 호출되지 않음
+        4. voice_client.channel.send로 웹 요청 대기열 추가 안내가 전송됨
+        """
+        mock_bot.guilds = [_make_guild(1, [2])]
+        channel = MagicMock()
+        channel.send = AsyncMock()
+        voice_client = voice_client_factory(is_playing=not is_paused, is_paused=is_paused, channel=channel)
+        existing = {"title": "existing", "video_id": "e"}
+
+        with patch("bot.music.guild_music_queues", {1: [existing]}) as mock_queues, \
+                patch("bot.music.get_song_info", return_value={"title": "t", "video_id": "v"}), \
+                patch("discord.utils.get", return_value=voice_client), \
+                patch("bot.music.play_music", new_callable=AsyncMock) as mock_play_music:
+            result = await handle_api_playback(mock_bot, 2, "query", mode="add")
+
+        assert result is None
+        assert mock_queues[1][0] is existing
+        assert mock_queues[1][-1]["title"] == "t"
+        voice_client.stop.assert_not_called()
+        mock_play_music.assert_not_called()
+        channel.send.assert_called_once_with("🌐 웹에서 요청한 곡입니다.\n✅ 대기열 추가: **t**")
+
+    @pytest.mark.asyncio
+    async def test_add_mode_returns_none_when_notice_send_fails(self, mock_bot, voice_client_factory):
+        """[목적] add 모드 대기열 추가 안내 전송이 실패해도 정상 처리로 간주하는지 검증
+
+        [검증]
+        1. channel.send가 예외를 던져도 None을 반환함
+        2. song은 큐에 추가됨
+        """
+        mock_bot.guilds = [_make_guild(1, [2])]
+        channel = MagicMock()
+        channel.send = AsyncMock(side_effect=Exception("boom"))
+        voice_client = voice_client_factory(is_playing=True, channel=channel)
+
+        with patch("bot.music.guild_music_queues", {}) as mock_queues, \
+                patch("bot.music.get_song_info", return_value={"title": "t", "video_id": "v"}), \
+                patch("discord.utils.get", return_value=voice_client):
+            result = await handle_api_playback(mock_bot, 2, "query", mode="add")
+
+        assert result is None
+        assert [s["title"] for s in mock_queues[1]] == ["t"]
+
+    @pytest.mark.asyncio
+    async def test_play_mode_inserts_at_front_and_stops_current(self, mock_bot, voice_client_factory):
+        """[목적] 재생 중 play 모드는 대기열 맨 앞에 넣고 현재 곡을 중단하는지 검증
+
+        [검증]
+        1. None을 반환함
+        2. song이 큐 맨 앞에 추가됨
+        3. voice_client.stop이 호출되고 안내 메시지는 전송되지 않음
+        """
+        mock_bot.guilds = [_make_guild(1, [2])]
+        channel = MagicMock()
+        channel.send = AsyncMock()
+        voice_client = voice_client_factory(is_playing=True, channel=channel)
+        existing = {"title": "existing", "video_id": "e"}
+
+        with patch("bot.music.guild_music_queues", {1: [existing]}) as mock_queues, \
+                patch("bot.music.get_song_info", return_value={"title": "t", "video_id": "v"}), \
+                patch("discord.utils.get", return_value=voice_client):
+            result = await handle_api_playback(mock_bot, 2, "query", mode="play")
+
+        assert result is None
+        assert mock_queues[1][0]["title"] == "t"
+        assert mock_queues[1][1] is existing
+        voice_client.stop.assert_called_once()
+        channel.send.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("has_voice_client", [False, True], ids=["no_voice_client", "idle_voice_client"])
+    async def test_add_mode_plays_immediately_when_not_playing(self, mock_bot, voice_client_factory, has_voice_client):
+        """[목적] 재생 중이 아니면 add 모드여도 맨 앞에 넣고 즉시 재생하는지 검증
+
+        [검증]
+        1. song이 큐 맨 앞에 추가됨
+        2. play_music이 is_refresh=False로 호출됨
+        3. voice_client.stop이 호출되지 않음
+        """
+        guild = _make_guild(1, [2])
+        mock_bot.guilds = [guild]
+        voice_client = voice_client_factory(is_playing=False) if has_voice_client else None
+
+        with patch("bot.music.guild_music_queues", {}) as mock_queues, \
+                patch("bot.music.get_song_info", return_value={"title": "t", "video_id": "v"}), \
+                patch("discord.utils.get", return_value=voice_client), \
+                patch("bot.music.play_music", new_callable=AsyncMock, return_value=None) as mock_play_music:
+            result = await handle_api_playback(mock_bot, 2, "query", mode="add")
+
+        assert result is None
+        assert mock_queues[1][0]["title"] == "t"
+        mock_play_music.assert_called_once_with(mock_bot, guild, 2, is_refresh=False)
+        if voice_client:
+            voice_client.stop.assert_not_called()
+
+
 
 class TestAfterPlaying:
     @pytest.mark.asyncio
@@ -761,6 +883,65 @@ class TestPlayMusic:
 
         channel.send.assert_called_once_with("🎶 재생중: **old**")
         mock_send_history.assert_called_once_with(old_song, 1, mock_bot.redis_client)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "from_web, expected_message",
+        [
+            (True, "🌐 웹에서 요청한 곡입니다.\n🎶 재생중: **Song A**"),
+            (None, "🎶 재생중: **Song A**"),
+        ],
+        ids=["from_web_adds_notice", "no_flag_keeps_default_message"],
+    )
+    async def test_playing_message_depends_on_from_web(
+        self, mock_bot, member_in_voice_channel, voice_client_factory, from_web, expected_message
+    ):
+        """[목적] 곡의 from_web 플래그에 따라 재생중 메시지 형식이 달라지는지 검증
+
+        [검증]
+        1. from_web=True면 웹 요청 안내가 포함된 메시지가 전송됨
+        2. 플래그가 없으면 기존 "🎶 재생중" 메시지가 전송됨
+        """
+        guild, member, channel = member_in_voice_channel()
+        voice_client = voice_client_factory(is_connected=True, channel=channel)
+        song = {"title": "Song A", "source": "src", "video_id": "vid"}
+        if from_web:
+            song["from_web"] = True
+
+        with patch("bot.music.guild_music_queues", {1: [song]}), \
+                patch("discord.utils.get", return_value=voice_client), \
+                patch("discord.FFmpegPCMAudio", return_value=MagicMock()), \
+                patch("discord.PCMVolumeTransformer", return_value=MagicMock()), \
+                patch("bot.music.send_play_history", new_callable=AsyncMock):
+            await play_music(mock_bot, guild, member.id, is_refresh=False)
+            await asyncio.sleep(0)
+
+        channel.send.assert_called_once_with(expected_message)
+
+    @pytest.mark.asyncio
+    async def test_is_refresh_preserves_from_web_flag(self, mock_bot, member_in_voice_channel, voice_client_factory):
+        """[목적] is_refresh로 곡 정보가 교체되어도 from_web 플래그가 유지되는지 검증
+
+        [검증]
+        1. 재생중 메시지에 웹 요청 안내가 포함됨
+        2. send_play_history에 전달된 song["from_web"]이 True임
+        """
+        guild, member, channel = member_in_voice_channel()
+        voice_client = voice_client_factory(is_connected=True, channel=channel)
+        old_song = {"title": "old", "source": "old-src", "video_id": "vid123", "from_web": True}
+        refreshed_song = {"title": "fresh", "source": "fresh-src", "video_id": "vid123"}
+
+        with patch("bot.music.guild_music_queues", {1: [old_song]}), \
+                patch("discord.utils.get", return_value=voice_client), \
+                patch("bot.music.get_song_info", return_value=refreshed_song), \
+                patch("discord.FFmpegPCMAudio", return_value=MagicMock()), \
+                patch("discord.PCMVolumeTransformer", return_value=MagicMock()), \
+                patch("bot.music.send_play_history", new_callable=AsyncMock) as mock_send_history:
+            await play_music(mock_bot, guild, member.id, is_refresh=True)
+            await asyncio.sleep(0)
+
+        channel.send.assert_called_once_with("🌐 웹에서 요청한 곡입니다.\n🎶 재생중: **fresh**")
+        assert mock_send_history.call_args.args[0]["from_web"] is True
 
     @pytest.mark.asyncio
     async def test_user_not_in_voice_returns_without_action(self, mock_bot):

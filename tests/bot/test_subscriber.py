@@ -47,6 +47,7 @@ class TestProcessCommand:
         1. query 필드가 있으면 그 값 그대로 handle_api_playback이 호출됨
         2. query 필드가 없으면 빈 문자열로 기본값 처리되어 호출됨
         3. videoId가 있으면 4번째 인자로 전달되고, 없으면 None으로 전달됨
+        4. mode 필드가 없으면 5번째 인자로 "play"가 전달됨
         """
         bot = MagicMock()
         payload = json.dumps(payload_dict)
@@ -54,7 +55,34 @@ class TestProcessCommand:
         with patch("bot.subscriber.handle_api_playback", new_callable=AsyncMock, return_value=None) as mock_handle:
             await _process_command(bot, payload)
 
-        mock_handle.assert_called_once_with(bot, *expected_args)
+        mock_handle.assert_called_once_with(bot, *expected_args, "play")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "payload_extra, expected_mode",
+        [
+            ({"mode": "add"}, "add"),
+            ({"mode": "play"}, "play"),
+            ({}, "play"),
+            ({"mode": "unknown"}, "play"),
+            ({"mode": None}, "play"),
+        ],
+        ids=["add_is_passed", "play_is_passed", "missing_defaults_to_play", "unknown_defaults_to_play", "null_defaults_to_play"],
+    )
+    async def test_mode_is_normalized_and_passed_to_handle_api_playback(self, payload_extra, expected_mode):
+        """[목적] payload의 mode가 "add"면 "add", 그 외에는 "play"로 보정되어 전달되는지 검증
+
+        [검증]
+        1. mode가 "add"이면 5번째 위치 인자로 "add"가 전달됨
+        2. mode가 "play"/누락/알 수 없는 값/null이면 "play"가 전달됨
+        """
+        bot = MagicMock()
+        payload = json.dumps({"action": "playback", "discordId": "2", "query": "song", "videoId": "abc123", **payload_extra})
+
+        with patch("bot.subscriber.handle_api_playback", new_callable=AsyncMock, return_value=None) as mock_handle:
+            await _process_command(bot, payload)
+
+        mock_handle.assert_called_once_with(bot, 2, "song", "abc123", expected_mode)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
