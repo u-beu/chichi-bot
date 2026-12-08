@@ -21,4 +21,8 @@ RUN pip install --no-cache-dir --upgrade pip && \
 
 COPY . .
 
+RUN useradd --create-home --uid 1000 app
+USER app
+RUN mkdir -p /home/app/.cache/huggingface
+
 CMD ["python", "main.py"]
