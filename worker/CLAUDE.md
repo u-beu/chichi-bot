@@ -5,7 +5,7 @@
 
 ## Common Commands
 - Run Worker: `python -m worker.main`
-- Run Worker (Docker): `docker build --build-arg TARGET=worker`로 worker 이미지를 빌드(기본값 `TARGET=bot`은 bot 이미지)하고 실행 명령을 `python -m worker.main`으로 지정. 모델 재다운로드 방지를 위해 `-v <volume>:/root/.cache/huggingface` 마운트
+- Run Worker (Docker): `docker build --build-arg TARGET=worker`로 worker 이미지를 빌드(기본값 `TARGET=bot`은 bot 이미지)하고 실행 명령을 `python -m worker.main`으로 지정. 모델 재다운로드 방지를 위해 `-v <volume>:/home/app/.cache/huggingface` 마운트
 
 ## Development Rules
 - **Model Inference:** 사전학습 AST AudioSet 모델(`MIT/ast-finetuned-audioset-10-10-0.4593`) 단일 모델로 장르 및 분위기(genre/mood) 태깅 수행
