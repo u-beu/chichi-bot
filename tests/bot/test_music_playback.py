@@ -3,7 +3,7 @@ import concurrent.futures
 import logging
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import discord
 
@@ -735,7 +735,7 @@ class TestPlayMusic:
 
         channel.connect.assert_called_once()
         new_voice_client.play.assert_called_once()
-        channel.send.assert_called_once_with("🎶 재생중: **Song A**")
+        channel.send.assert_called_once_with("🎶 재생중: **Song A**", view=ANY)
         mock_send_history.assert_called_once_with(song, 42, mock_bot.redis_client)
 
     @pytest.mark.asyncio
@@ -768,7 +768,7 @@ class TestPlayMusic:
         voice_client.move_to.assert_not_called()
         member_channel.connect.assert_not_called()
         voice_client.play.assert_called_once()
-        bot_channel.send.assert_called_once_with("🎶 재생중: **t**")
+        bot_channel.send.assert_called_once_with("🎶 재생중: **t**", view=ANY)
 
     @pytest.mark.asyncio
     async def test_connected_voice_client_works_without_requester_in_voice(self, mock_bot, voice_client_factory):
@@ -856,7 +856,7 @@ class TestPlayMusic:
         mock_get_song_info.assert_called_once_with(
             "https://www.youtube.com/watch?v=vid123", from_url=True
         )
-        channel.send.assert_called_once_with("🎶 재생중: **fresh**")
+        channel.send.assert_called_once_with("🎶 재생중: **fresh**", view=ANY)
         mock_send_history.assert_called_once_with(refreshed_song, 1, mock_bot.redis_client)
 
     @pytest.mark.asyncio
@@ -881,7 +881,7 @@ class TestPlayMusic:
             await play_music(mock_bot, guild, member.id, is_refresh=True)
             await asyncio.sleep(0)
 
-        channel.send.assert_called_once_with("🎶 재생중: **old**")
+        channel.send.assert_called_once_with("🎶 재생중: **old**", view=ANY)
         mock_send_history.assert_called_once_with(old_song, 1, mock_bot.redis_client)
 
     @pytest.mark.asyncio
@@ -916,7 +916,7 @@ class TestPlayMusic:
             await play_music(mock_bot, guild, member.id, is_refresh=False)
             await asyncio.sleep(0)
 
-        channel.send.assert_called_once_with(expected_message)
+        channel.send.assert_called_once_with(expected_message, view=ANY)
 
     @pytest.mark.asyncio
     async def test_is_refresh_preserves_from_web_flag(self, mock_bot, member_in_voice_channel, voice_client_factory):
@@ -940,7 +940,7 @@ class TestPlayMusic:
             await play_music(mock_bot, guild, member.id, is_refresh=True)
             await asyncio.sleep(0)
 
-        channel.send.assert_called_once_with("🌐 웹에서 요청한 곡입니다.\n🎶 재생중: **fresh**")
+        channel.send.assert_called_once_with("🌐 웹에서 요청한 곡입니다.\n🎶 재생중: **fresh**", view=ANY)
         assert mock_send_history.call_args.args[0]["from_web"] is True
 
     @pytest.mark.asyncio
