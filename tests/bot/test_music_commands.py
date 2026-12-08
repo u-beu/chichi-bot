@@ -301,7 +301,7 @@ class TestCogStop:
 
         [검증]
         1. 대기열이 항상 삭제됨
-        2. voice_client가 있으면 disconnect가 호출되고 "🛑 노래 재생을 중지합니다." 메시지가 전송됨
+        2. voice_client가 있으면 disconnect가 호출되고 "🛑 봇을 종료합니다." 메시지가 전송됨
         3. voice_client가 없으면 아무 메시지도 전송되지 않음
         """
         cog = MusicCog(MagicMock())
@@ -314,7 +314,7 @@ class TestCogStop:
         assert 1 not in mock_queues
         if has_voice_client:
             voice_client.disconnect.assert_called_once()
-            mock_ctx.send.assert_called_once_with("🛑 노래 재생을 중지합니다.")
+            mock_ctx.send.assert_called_once_with("🛑 봇을 종료합니다.")
         else:
             mock_ctx.send.assert_not_called()
 

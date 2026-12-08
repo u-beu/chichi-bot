@@ -334,11 +334,11 @@ class PlayerView(discord.ui.View):
         await interaction.response.send_message("⏭️ 다음 곡을 재생합니다.")
         voice_client.stop()
 
-    @discord.ui.button(label="정지", emoji="⏹️", style=discord.ButtonStyle.danger, row=0)
-    async def stop_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+    @discord.ui.button(label="봇 종료", emoji="✖️", style=discord.ButtonStyle.secondary, row=0)
+    async def shutdown_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         voice_client = discord.utils.get(self.bot.voice_clients, guild=interaction.guild)
         guild_music_queues.pop(interaction.guild.id, None)
-        await interaction.response.send_message("🛑 노래 재생을 중지합니다.")
+        await interaction.response.send_message("🛑 봇을 종료합니다.")
         await voice_client.disconnect()
 
     @discord.ui.button(label="대기열", emoji="🗒️", style=discord.ButtonStyle.secondary, row=1)
@@ -429,7 +429,7 @@ class MusicCog(commands.Cog):
 
         if voice_client:
             await voice_client.disconnect()
-            await ctx.send("🛑 노래 재생을 중지합니다.")
+            await ctx.send("🛑 봇을 종료합니다.")
 
     @commands.command()
     async def pause(self, ctx):

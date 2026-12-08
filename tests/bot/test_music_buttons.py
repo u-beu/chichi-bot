@@ -232,10 +232,10 @@ class TestSkipButton:
         voice_client.stop.assert_not_called()
 
 
-class TestStopButton:
+class TestShutdownButton:
     @pytest.mark.asyncio
     async def test_clears_queue_and_disconnects(self, view_with_vc, patch_get_vc):
-        """[목적] 정지 버튼이 대기열을 비우고 연결을 종료하는지 검증
+        """[목적] 봇 종료 버튼이 대기열을 비우고 연결을 종료하는지 검증
 
         [검증]
         1. guild_music_queues에서 해당 길드 큐가 제거됨
@@ -248,10 +248,10 @@ class TestStopButton:
         interaction = _make_interaction()
 
         with patch_get_vc(voice_client):
-            await _button(view, "정지").callback(interaction)
+            await _button(view, "봇 종료").callback(interaction)
 
         assert 1 not in guild_music_queues
-        interaction.response.send_message.assert_called_once_with("🛑 노래 재생을 중지합니다.")
+        interaction.response.send_message.assert_called_once_with("🛑 봇을 종료합니다.")
         voice_client.disconnect.assert_called_once()
 
 
@@ -319,7 +319,7 @@ class TestPlayerViewLayout:
 
         [검증]
         1. link 스타일 버튼의 url이 HISTORY_URL이고 row=1
-        2. 일시정지/스킵/정지는 row0, 대기열은 row1
+        2. 일시정지/스킵/봇 종료는 row0, 대기열은 row1
         3. 콜백 버튼은 4개
         """
         view = PlayerView(mock_bot)
@@ -331,7 +331,7 @@ class TestPlayerViewLayout:
         assert links[0].url == HISTORY_URL
         assert links[0].row == 1
         assert len(callbacks) == 4
-        assert {c.label: c.row for c in callbacks} == {"일시정지": 0, "스킵": 0, "정지": 0, "대기열": 1}
+        assert {c.label: c.row for c in callbacks} == {"일시정지": 0, "스킵": 0, "봇 종료": 0, "대기열": 1}
 
 
 class TestDeletePlayerMessage:
@@ -476,7 +476,7 @@ class TestAfterPlayingDeletesMessage:
         [검증]
         1. voice_client가 없어 조기 종료되는 경로에서도 delete_player_message(guild.id)가 호출됨
 
-        [한계] 정지 버튼/일시정지 타임아웃 경로는 disconnect가 after 콜백을 일으키는 동작을
+        [한계] 봇 종료 버튼/일시정지 타임아웃 경로는 disconnect가 after 콜백을 일으키는 동작을
         단위 테스트로 재현할 수 없어, next() 진입 시 항상 삭제가 호출됨을 검증하는 것으로 대체함.
         """
         guild = MagicMock(id=7)
