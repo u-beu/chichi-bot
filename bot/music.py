@@ -36,7 +36,9 @@ FFMPEG_OPTIONS = {
 
 guild_music_queues = {}
 guild_pause_tasks = {}
+guild_player_messages = {}
 PAUSE_TIMEOUT_SEC = 20 * 60
+HISTORY_URL = "https://ub-chichi.cloud"
 
 class VideoTooLongError(Exception):
     def __init__(self, duration, max_duration):
@@ -161,6 +163,7 @@ def after_playing(bot: commands.Bot, guild: discord.Guild, discord_id: int, ctx:
         logger.error("에러 발생: %s", error, exc_info=error)
 
     async def next():
+        await delete_player_message(guild.id)
         if error:
             await send_playback_failure(discord_id, bot.redis_client, "playback_failed")
 
@@ -253,7 +256,9 @@ async def play_music(bot: commands.Bot, guild: discord.Guild, discord_id: int, c
     target_channel = ctx if ctx else member_voice_channel
     try:
         web_notice = "🌐 웹에서 요청한 곡입니다.\n" if from_web else ""
-        await target_channel.send(f"{web_notice}🎶 재생중: **{song['title']}**")
+        view = PlayerView(bot)
+        view.message = await target_channel.send(f"{web_notice}🎶 재생중: **{song['title']}**", view=view)
+        guild_player_messages[guild.id] = view
     except Exception as e:
         logger.exception("예외 발생: %s", e)
 
@@ -271,6 +276,83 @@ async def _pause_timeout(ctx, guild_id: int, voice_client):
         guild_music_queues.pop(guild_id, None)
         await voice_client.disconnect()
         await ctx.send("⏹️ 일시정지가 너무 길어 재생을 종료합니다.")
+
+
+async def delete_player_message(guild_id: int):
+    view = guild_player_messages.pop(guild_id, None)
+    if not view:
+        return
+    view.stop()
+    try:
+        await view.message.delete()
+    except discord.HTTPException:
+        logger.exception("예외 발생: 재생중 메시지 삭제 실패")
+
+
+class PlayerView(discord.ui.View):
+    def __init__(self, bot: commands.Bot):
+        super().__init__(timeout=None)
+        self.bot = bot
+        self.add_item(discord.ui.Button(label="재생 기록", style=discord.ButtonStyle.link, url=HISTORY_URL, row=1))
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        voice_client = discord.utils.get(self.bot.voice_clients, guild=interaction.guild)
+        user_voice = interaction.user.voice
+        if not (voice_client and user_voice and user_voice.channel == voice_client.channel):
+            await interaction.response.send_message("⛔ 봇과 같은 음성 채널에서만 사용할 수 있습니다.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="일시정지", emoji="⏸️", style=discord.ButtonStyle.secondary, row=0)
+    async def pause_resume_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        voice_client = discord.utils.get(self.bot.voice_clients, guild=interaction.guild)
+        guild_id = interaction.guild.id
+        if voice_client.is_playing():
+            voice_client.pause()
+            old_task = guild_pause_tasks.pop(guild_id, None)
+            if old_task:
+                old_task.cancel()
+            guild_pause_tasks[guild_id] = asyncio.create_task(_pause_timeout(interaction.channel, guild_id, voice_client))
+            button.label, button.emoji = "재개", "▶️"
+        elif voice_client.is_paused():
+            task = guild_pause_tasks.pop(guild_id, None)
+            if task:
+                task.cancel()
+            voice_client.resume()
+            button.label, button.emoji = "일시정지", "⏸️"
+        else:
+            await interaction.response.send_message("❌ 재생 중인 노래가 없습니다.", ephemeral=True)
+            return
+        await interaction.response.edit_message(view=self)
+
+    @discord.ui.button(label="스킵", emoji="⏭️", style=discord.ButtonStyle.secondary, row=0)
+    async def skip_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        voice_client = discord.utils.get(self.bot.voice_clients, guild=interaction.guild)
+        if not (voice_client.is_playing() or voice_client.is_paused()):
+            await interaction.response.send_message("❌ 재생 중인 노래가 없습니다.", ephemeral=True)
+            return
+        await interaction.response.send_message("⏭️ 다음 곡을 재생합니다.")
+        voice_client.stop()
+
+    @discord.ui.button(label="봇 종료", emoji="❌", style=discord.ButtonStyle.secondary, row=0)
+    async def shutdown_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        voice_client = discord.utils.get(self.bot.voice_clients, guild=interaction.guild)
+        guild_music_queues.pop(interaction.guild.id, None)
+        await interaction.response.send_message("🛑 봇을 종료합니다.")
+        await voice_client.disconnect()
+
+    @discord.ui.button(label="대기열", emoji="🗒️", style=discord.ButtonStyle.secondary, row=1)
+    async def queue_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        queue = guild_music_queues.get(interaction.guild.id, [])
+        if not queue:
+            await interaction.response.send_message("빈 대기열", ephemeral=True)
+            return
+        queue_message = "**🗒️대기열 목록:**\n"
+        for idx, song in enumerate(queue[:10], start=1):
+            queue_message += f"{idx}. {song['title']}\n"
+        if len(queue) > 10:
+            queue_message += f"...외 {len(queue) - 10}곡 더 있음"
+        await interaction.response.send_message(queue_message, ephemeral=True)
 
 
 class MusicCog(commands.Cog):
@@ -347,7 +429,7 @@ class MusicCog(commands.Cog):
 
         if voice_client:
             await voice_client.disconnect()
-            await ctx.send("🛑 노래 재생을 중지합니다.")
+            await ctx.send("🛑 봇을 종료합니다.")
 
     @commands.command()
     async def pause(self, ctx):
